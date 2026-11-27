@@ -70,7 +70,7 @@ class CompetitionController extends Controller
             $competition = Competition::create([
                 ...$data,
                 'entry_fee' => 100,
-                'status' => 'draft',
+                'status' => 'published',
             ]);
 
             $assignments = [];

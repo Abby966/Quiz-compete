@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-
+import 'dart:async';
 import 'services/api_service.dart';
 import 'theme/app_theme.dart';
 
@@ -1158,6 +1158,9 @@ class _MyCompetitionsScreenState
 // QUIZ SCREEN
 // --------------------------------------------------
 
+
+
+
 class QuizScreen extends StatefulWidget {
   final int competitionId;
 
@@ -1177,6 +1180,10 @@ class _QuizScreenState extends State<QuizScreen> {
 
   int attemptId = 0;
   int currentQuestion = 0;
+  int remainingSeconds = 0;
+
+  Timer? _countdownTimer;
+  DateTime? _deadline;
 
   List<dynamic> questions = [];
   final Map<String, dynamic> answers = {};
@@ -1187,52 +1194,147 @@ class _QuizScreenState extends State<QuizScreen> {
     start();
   }
 
+  @override
+  void dispose() {
+    _countdownTimer?.cancel();
+    super.dispose();
+  }
+
   Future<void> start() async {
     try {
-      final result = unwrap(
-        await ApiService.startQuiz(widget.competitionId),
-      );
+      final result =
+          unwrap(await ApiService.startQuiz(widget.competitionId));
 
       if (result is Map) {
-        attemptId = int.tryParse(
-              valueOf(
-                result['attempt_id'] ??
-                    result['id'] ??
-                    result['attempt']?['id'],
-              ),
-            ) ??
-            0;
+        attemptId = int.tryParse(valueOf(
+          result['attempt_id'] ??
+              result['id'] ??
+              result['attempt']?['id'],
+        )) ?? 0;
 
-        final rawQuestions = result['questions'] ??
-            result['attempt']?['questions'];
+        final rawQuestions =
+            result['questions'] ?? result['attempt']?['questions'];
 
         questions = rawQuestions is List ? rawQuestions : [];
+
+        final duration = int.tryParse(
+              valueOf(result['duration_minutes'], '30'),
+            ) ??
+            30;
+
+        final startedAtString = result['started_at']?.toString();
+
+        final startedAt = startedAtString != null
+            ? DateTime.tryParse(startedAtString)
+            : null;
+
+        final actualStart = startedAt ?? DateTime.now();
+
+        _deadline = actualStart.add(
+          Duration(minutes: duration),
+        );
+
+        remainingSeconds = _deadline!
+            .difference(DateTime.now())
+            .inSeconds;
+
+        if (remainingSeconds < 0) {
+          remainingSeconds = 0;
+        }
       }
 
       if (attemptId == 0 || questions.isEmpty) {
         throw Exception(
-          'The quiz response did not contain an attempt ID and questions. '
-          'We need to check the backend response format.',
+          'The quiz response did not contain an attempt ID and questions.',
         );
+      }
+
+      if (remainingSeconds == 0) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) submit(automatic: true);
+        });
+      } else {
+        startTimer();
       }
     } catch (e) {
       error = e.toString().replaceFirst('Exception: ', '');
     }
 
-    if (mounted) setState(() => loading = false);
+    if (mounted) {
+      setState(() => loading = false);
+    }
   }
 
-  Future<void> submit() async {
-    if (answers.length < questions.length) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Please answer every question first.'),
+  void startTimer() {
+    _countdownTimer?.cancel();
+
+    _countdownTimer = Timer.periodic(
+      const Duration(seconds: 1),
+      (timer) {
+        if (!mounted || _deadline == null || submitting) return;
+
+        final seconds = _deadline!
+            .difference(DateTime.now())
+            .inSeconds;
+
+        setState(() {
+          remainingSeconds = seconds > 0 ? seconds : 0;
+        });
+
+        if (remainingSeconds <= 0) {
+          timer.cancel();
+          submit(automatic: true);
+        }
+      },
+    );
+  }
+
+  String get formattedTime {
+    final minutes = remainingSeconds ~/ 60;
+    final seconds = remainingSeconds % 60;
+
+    return '${minutes.toString().padLeft(2, '0')}:'
+        '${seconds.toString().padLeft(2, '0')}';
+  }
+
+  Future<void> submit({bool automatic = false}) async {
+    if (submitting) return;
+
+    if (!automatic && answers.length < questions.length) {
+      final confirm = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Unanswered Questions'),
+          content: Text(
+            'You have not answered '
+            '${questions.length - answers.length} question(s).\n\n'
+            'Unanswered questions will be marked incorrect. '
+            'Do you still want to submit?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () =>
+                  Navigator.pop(dialogContext, false),
+              child: const Text('GO BACK'),
+            ),
+            ElevatedButton(
+              onPressed: () =>
+                  Navigator.pop(dialogContext, true),
+              child: const Text('SUBMIT ANYWAY'),
+            ),
+          ],
         ),
       );
-      return;
+
+      if (confirm != true) return;
     }
 
+    if (!mounted) return;
+
     setState(() => submitting = true);
+
+    _countdownTimer?.cancel();
 
     try {
       final result = await ApiService.submitQuiz(
@@ -1247,16 +1349,19 @@ class _QuizScreenState extends State<QuizScreen> {
       showDialog(
         context: context,
         barrierDismissible: false,
-        builder: (_) => AlertDialog(
-          title: const Text('Quiz submitted!'),
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Quiz Submitted!'),
           content: Text(
-            'Your answers have been submitted successfully.\n\n'
-            'Result: ${data is Map ? valueOf(data['score'], 'Submitted') : 'Submitted'}',
+            'Your quiz has been submitted successfully.\n\n'
+            'Score: ${valueOf(data['score'], '0')}\n'
+            'Correct: ${valueOf(data['correct'], '0')}\n'
+            'Wrong: ${valueOf(data['wrong'], '0')}\n'
+            'Unanswered: ${valueOf(data['unanswered'], '0')}',
           ),
           actions: [
             TextButton(
               onPressed: () {
-                Navigator.pop(context);
+                Navigator.pop(dialogContext);
                 Navigator.pop(context);
               },
               child: const Text('FINISH'),
@@ -1265,11 +1370,23 @@ class _QuizScreenState extends State<QuizScreen> {
         ),
       );
     } catch (e) {
+      if (!mounted) return;
+
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(e.toString())),
+        SnackBar(
+          content: Text('Submission failed: $e'),
+        ),
       );
+
+      // Allow the user to retry submission.
+      if (_deadline != null &&
+          _deadline!.isAfter(DateTime.now())) {
+        startTimer();
+      }
     } finally {
-      if (mounted) setState(() => submitting = false);
+      if (mounted) {
+        setState(() => submitting = false);
+      }
     }
   }
 
@@ -1284,20 +1401,14 @@ class _QuizScreenState extends State<QuizScreen> {
     if (error != null) {
       return Scaffold(
         appBar: AppBar(title: const Text('Quiz')),
-        body: Center(
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Text(error!, textAlign: TextAlign.center),
-          ),
-        ),
+        body: Center(child: Text(error!)),
       );
     }
 
     final question = questions[currentQuestion];
 
-    final options = question['options'] ??
-        question['question_options'] ??
-        [];
+    final options =
+        question['options'] ?? question['question_options'] ?? [];
 
     final questionId = valueOf(question['id']);
 
@@ -1306,104 +1417,133 @@ class _QuizScreenState extends State<QuizScreen> {
         title: Text(
           'Question ${currentQuestion + 1}/${questions.length}',
         ),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Center(
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.timer,
+                    color: remainingSeconds <= 60
+                        ? Colors.red
+                        : null,
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    formattedTime,
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: remainingSeconds <= 60
+                          ? Colors.red
+                          : null,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
       ),
       body: Padding(
         padding: const EdgeInsets.all(20),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             LinearProgressIndicator(
               value: (currentQuestion + 1) / questions.length,
-              color: AppTheme.teal,
-              backgroundColor: Colors.grey.shade300,
             ),
-            const SizedBox(height: 25),
+            const SizedBox(height: 20),
+
             Text(
               'QUESTION ${currentQuestion + 1}',
-              style: const TextStyle(
-                color: AppTheme.teal,
-                fontWeight: FontWeight.bold,
-              ),
+              style: Theme.of(context).textTheme.titleSmall,
             ),
-            const SizedBox(height: 14),
+
+            const SizedBox(height: 12),
+
             Text(
-              valueOf(question['question_text'] ??
-                  question['question'] ??
-                  question['text']),
-              style: const TextStyle(
-                fontSize: 21,
-                fontWeight: FontWeight.bold,
-                color: AppTheme.navy,
+              valueOf(
+                question['question_text'] ??
+                    question['question'] ??
+                    question['text'],
               ),
+              style: Theme.of(context).textTheme.titleLarge,
             ),
-            const SizedBox(height: 25),
+
+            const SizedBox(height: 20),
+
             Expanded(
               child: ListView(
-                children: [
-                  if (options is List)
-                    ...options.map((option) {
-                      final optionId = valueOf(option['id']);
-                      final selected =
-                          answers[questionId]?.toString() ==
-                              optionId;
+                children: (options as List).map<Widget>((option) {
+                  final optionId = valueOf(option['id']);
 
-                      return Card(
-                        color: selected
-                            ? AppTheme.teal.withValues(alpha: 0.12)
-                            : Colors.white,
-                        child: RadioListTile<String>(
-                          value: optionId,
-                          groupValue:
-                              answers[questionId]?.toString(),
-                          title: Text(
-                            valueOf(
-                              option['option_text'] ??
-                                  option['text'] ??
-                                  option['option'],
-                            ),
-                          ),
-                          activeColor: AppTheme.teal,
-                          onChanged: (value) {
+                  return RadioListTile<String>(
+                    title: Text(
+                      valueOf(
+                        option['option_text'] ??
+                            option['text'] ??
+                            option['label'],
+                      ),
+                    ),
+                    value: optionId,
+                    groupValue: answers[questionId]?.toString(),
+                    onChanged: submitting
+                        ? null
+                        : (value) {
                             setState(() {
                               answers[questionId] = value;
                             });
                           },
-                        ),
-                      );
-                    }),
-                ],
+                  );
+                }).toList(),
               ),
             ),
+
             Row(
               children: [
                 if (currentQuestion > 0)
                   Expanded(
                     child: OutlinedButton(
-                      onPressed: () {
-                        setState(() => currentQuestion--);
-                      },
+                      onPressed: submitting
+                          ? null
+                          : () {
+                              setState(() {
+                                currentQuestion--;
+                              });
+                            },
                       child: const Text('PREVIOUS'),
                     ),
                   ),
+
                 if (currentQuestion > 0)
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 12),
+
                 Expanded(
                   child: ElevatedButton(
                     onPressed: submitting
                         ? null
-                        : currentQuestion < questions.length - 1
-                            ? () {
-                                setState(() => currentQuestion++);
-                              }
-                            : submit,
+                        : () {
+                            if (currentQuestion < questions.length - 1) {
+                              setState(() {
+                                currentQuestion++;
+                              });
+                            } else {
+                              submit();
+                            }
+                          },
                     child: submitting
-                        ? const CircularProgressIndicator(
-                            color: Colors.white,
+                        ? const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                            ),
                           )
                         : Text(
                             currentQuestion < questions.length - 1
-                                ? 'NEXT QUESTION'
-                                : 'SUBMIT QUIZ',
+                                ? 'NEXT'
+                                : 'SUBMIT',
                           ),
                   ),
                 ),
@@ -1415,6 +1555,7 @@ class _QuizScreenState extends State<QuizScreen> {
     );
   }
 }
+
 
 // --------------------------------------------------
 // PAYMENTS HISTORY

@@ -25,13 +25,30 @@ class QuizController extends Controller
 
             $competition = Competition::findOrFail($competitionId);
 
-            if (
-                $competition->status !== 'active' ||
-                now()->lt($competition->starts_at) ||
-                now()->gt($competition->ends_at)
-            ) {
-                abort(422, 'This competition is not currently active.');
-            }
+            $now = now();
+
+if ($competition->status === 'cancelled') {
+    abort(422, 'This competition has been cancelled.');
+}
+
+if ($now->lt(\Carbon\Carbon::parse($competition->starts_at))) {
+    abort(422, 'This competition has not started yet.');
+}
+
+if ($now->gt(\Carbon\Carbon::parse($competition->ends_at))) {
+    if ($competition->status !== 'completed') {
+        $competition->update(['status' => 'completed']);
+    }
+
+    abort(422, 'This competition has ended.');
+}
+
+// Automatically activate published or scheduled competitions
+if (in_array($competition->status, ['published', 'scheduled'])) {
+    $competition->update(['status' => 'active']);
+} elseif ($competition->status !== 'active') {
+    abort(422, 'This competition is not available.');
+}
 
             $paymentApproved = DB::table('payments')
                 ->where('user_id', $user->id)
@@ -229,7 +246,9 @@ class QuizController extends Controller
             }
 
             $totalQuestions = $assigned->count();
-            $unanswered = max(0, $totalQuestions - count($answered));
+$unanswered = max(0, $totalQuestions - count($answered));
+// Count unanswered questions as incorrect
+$wrong += $unanswered;
 
             $attempt->update([
                 'status' => 'completed',

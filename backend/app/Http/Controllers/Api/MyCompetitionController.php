@@ -18,7 +18,7 @@ class MyCompetitionController extends Controller
                 $join->on('payments.competition_id', '=', 'competitions.id')
                     ->where('payments.user_id', '=', $userId);
             })
-            ->whereIn('competitions.status', ['scheduled', 'active'])
+            ->whereIn('competitions.status', ['published', 'scheduled', 'active'])
             ->select(
                 'competitions.id',
                 'competitions.title',
@@ -39,11 +39,11 @@ class MyCompetitionController extends Controller
 
                 $now = now();
 
-                $isActive = $competition->status === 'active'
-                    && $now->between(
-                        \Carbon\Carbon::parse($competition->starts_at),
-                        \Carbon\Carbon::parse($competition->ends_at)
-                    );
+                $isActive = in_array($competition->status, ['published', 'scheduled', 'active'])
+    && $now->between(
+        \Carbon\Carbon::parse($competition->starts_at),
+        \Carbon\Carbon::parse($competition->ends_at)
+    );
 
                 return [
                     'id' => $competition->id,

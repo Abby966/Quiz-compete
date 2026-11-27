@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\Notification;
 use App\Models\Payment;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -41,48 +42,55 @@ class AdminPaymentController extends Controller
 
     // Approve payment
     public function approve(Request $request, $id)
-    {
-        $this->ensureAdmin($request);
+{
+    $this->ensureAdmin($request);
 
-        $payment = DB::transaction(function () use ($request, $id) {
-            $payment = Payment::whereKey($id)->lockForUpdate()->firstOrFail();
+    DB::transaction(function () use ($request, $id) {
+        $payment = Payment::whereKey($id)->lockForUpdate()->firstOrFail();
 
-            if ($payment->status !== 'pending') {
-                abort(422, 'Only pending payments can be approved.');
-            }
+        if ($payment->status !== 'pending') {
+            abort(422, 'Only pending payments can be approved.');
+        }
 
-            $payment->update([
-                'status' => 'approved',
-                'approved_by' => $request->user()->id,
-                'approved_at' => now(),
-            ]);
-
-            return $payment;
-        });
-
-        return response()->json([
-            'success' => true,
-            'message' => 'Payment approved. Competition access can now be granted.',
-            'payment' => $payment
+        $payment->update([
+            'status' => 'approved',
+            'approved_by' => $request->user()->id,
+            'approved_at' => now(),
         ]);
-    }
+
+        Notification::create([
+            'user_id' => $payment->user_id,
+            'title' => 'Payment Approved!',
+            'message' => 'Your payment for ' . $payment->competition->title . ' has been approved. You can enter the competition when it becomes active.',
+            'type' => 'payment_approved',
+            'data' => [
+                'payment_id' => $payment->id,
+                'competition_id' => $payment->competition_id,
+                'status' => 'approved',
+            ],
+        ]);
+    });
+
+    return response()->json([
+        'success' => true,
+        'message' => 'Payment approved and user notified.',
+    ]);
+}
 
     // Reject payment
     public function reject(Request $request, $id)
-    {
-        $this->ensureAdmin($request);
+{
+    $this->ensureAdmin($request);
 
-        $data = $request->validate([
-            'admin_notes' => 'nullable|string|max:1000',
-        ]);
+    $data = $request->validate([
+        'admin_notes' => 'nullable|string|max:1000',
+    ]);
 
-        $payment = Payment::findOrFail($id);
+    DB::transaction(function () use ($request, $id, $data) {
+        $payment = Payment::whereKey($id)->lockForUpdate()->firstOrFail();
 
         if ($payment->status !== 'pending') {
-            return response()->json([
-                'success' => false,
-                'message' => 'Only pending payments can be rejected.'
-            ], 422);
+            abort(422, 'Only pending payments can be rejected.');
         }
 
         $payment->update([
@@ -90,10 +98,22 @@ class AdminPaymentController extends Controller
             'admin_notes' => $data['admin_notes'] ?? null,
         ]);
 
-        return response()->json([
-            'success' => true,
-            'message' => 'Payment rejected.',
-            'payment' => $payment
+        Notification::create([
+            'user_id' => $payment->user_id,
+            'title' => 'Payment Rejected',
+            'message' => 'Your payment for ' . $payment->competition->title . ' was rejected. Please contact the administrator or submit a valid payment reference.',
+            'type' => 'payment_rejected',
+            'data' => [
+                'payment_id' => $payment->id,
+                'competition_id' => $payment->competition_id,
+                'status' => 'rejected',
+            ],
         ]);
-    }
+    });
+
+    return response()->json([
+        'success' => true,
+        'message' => 'Payment rejected and user notified.',
+    ]);
+}
 }

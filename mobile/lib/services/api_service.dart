@@ -203,15 +203,23 @@ static List<dynamic> getList(dynamic result) {
       );
 
   static Future<dynamic> submitQuiz(
-    int attemptId,
-    Map<String, dynamic> answers,
-  ) =>
-      request(
-        'POST',
-        'attempts/$attemptId/submit',
-        auth: true,
-        data: {'answers': answers},
-      );
+  int attemptId,
+  Map<String, dynamic> answers,
+) {
+  final formattedAnswers = answers.entries.map((entry) {
+    return {
+      'question_id': int.parse(entry.key),
+      'selected_option_id': int.tryParse(entry.value.toString()),
+    };
+  }).toList();
+
+  return request(
+    'POST',
+    'attempts/$attemptId/submit',
+    auth: true,
+    data: {'answers': formattedAnswers},
+  );
+}
 
   static Future<dynamic> leaderboard(int competitionId) =>
       request(
